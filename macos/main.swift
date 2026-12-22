@@ -100,7 +100,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func display(_ text: String, sticky: Bool) {
         dismiss?.cancel()
         toast?.orderOut(nil)
-        guard desk.floatStatus, !(NSApp.isActive && window.isKeyWindow && window.isVisible),
+        guard desk.floatStatus, !(NSApp.isActive && window.isKeyWindow && window.isVisible && desk.page == .desk),
             let screen = NSScreen.main
         else { return }
         let content = NSHostingView(

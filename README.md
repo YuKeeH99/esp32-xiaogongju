@@ -7,7 +7,7 @@
 ## 第一次使用
 
 1. 用 USB 数据线连接已刷入声笺固件的 ESP32-S3。打开「声笺」，左下角应显示「USB 已连接 · 16 kHz」。
-2. 在「语音设置」保留默认的「豆包大模型」。在 **火山方舟 · 豆包大模型** 区域填入[方舟 API Key](https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey)，点「保存密钥」。请确认当前项目已开通所选模型。[方舟接入说明](https://docs.volcengine.com/docs/ark/quick-start?lang=zh)
+2. 在「语音设置」保留默认的「豆包大模型」。在 **火山方舟 · 豆包大模型** 区域填入[方舟 API Key](https://ark.volcengine.com/region:cn-beijing/apiKey)，点「保存密钥」。首次使用建议点「检测可用模型」，确认当前项目可以使用该模型。[方舟接入说明](https://docs.volcengine.com/docs/ark/quick-start?lang=zh)
 3. 点「去听写」。等板子启动后按住 **BOOT**，稍停约 0.1 秒，试说「今天下午三点开会，明天给小李发会议记录」，说完松开。上电或复位时别按住 BOOT，以免进入下载模式。
 4. 看到「已复制」后按 **⌘V**。也可以在「剪贴板」找到最近一条，复制原文或整理稿。
 
@@ -39,9 +39,25 @@
 
 两个服务分别鉴权。首次只保存一个 Key 时使用对应服务，之后可在顶部切换。移除密钥、配额不足或网络异常均不会自动切换到其他服务。保存密钥只写入 Mac 钥匙串，第一次实际请求才会验证权限。模型、音色、热词、Prompt 和开关保存在本机偏好设置中。云端请求可能产生费用，请以自己的火山引擎账户为准。
 
-默认使用支持[音频理解](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh)的 `doubao-seed-2-2-turbo-261215`。通过「选择模型」可改用 Seed 2.1 Lite、2.0 Lite，也可填写支持音频输入与关闭深度思考的[模型 ID](https://docs.volcengine.com/docs/ark/model-list?lang=zh)或方舟接入点 ID。声笺只做转写、文字整理和朗读，不对口述内容进行多轮问答，不执行口述命令。
+默认使用支持[音频理解](https://docs.volcengine.com/docs/ark/audio-understanding?lang=zh)的 `doubao-seed-2-2-turbo-261215`。通过「选择模型」可改用 Seed 2.1 Lite、2.0 Lite、2.0 Mini，也可填写支持音频输入与关闭深度思考的[模型 ID](https://docs.volcengine.com/docs/ark/model-list?lang=zh)或方舟接入点 ID。声笺只做转写、文字整理和朗读，不对口述内容进行多轮问答，不执行口述命令。
 
 ![首次打开时的语音设置](docs/setup.png)
+
+### 检测当前项目能用的模型
+
+在「火山方舟」卡片下点「检测可用模型」，声笺会提交约 2 秒的系统合成示例「今天下午三点开会」。只有在方舟明确返回当前内置模型未开通、模型不存在或没有访问权时，才会继续尝试其他内置音频模型，最多四个，首次正确转写即停止并记住该模型。手动填入的接入点只检测它本身。检测不会开通模型、读取历史、录制环境声音、提交自定义热词或改动剪贴板。检测可能消耗接口额度。
+
+「豆包语音」区域的「检测实时 ASR」使用同一段合成音频，独立检查语音密钥。它不改变你选择的听写方式。
+
+| [方舟错误码](https://console.volcengine.com/ark/region:cn-beijing/docs/error-codes) | 处理方式 |
+| --- | --- |
+| ModelNotOpen | 前往[开通管理](https://ark.volcengine.com/region:cn-beijing/openManagement)查看已开通的音频模型，或填写已获授权的接入点 |
+| InvalidEndpointOrModel.NotFound | 检查模型 ID、区域及当前[项目密钥](https://ark.volcengine.com/region:cn-beijing/apiKey)的授权范围 |
+| InvalidEndpointOrModel.ModelIDAccessDisabled | 账号要求使用自定义接入点，在「模型 ID」填入已授权且支持音频的 ep- 接入点 |
+| HTTP 401 | 确认语音与方舟的密钥分别填在对应位置，检查密钥状态 |
+| HTTP 429 | 检查速率、模型配额和账户状态，避免连续重复提交 |
+
+![已保存方舟密钥后的模型检测入口](docs/check.png)
 
 ## 录音和剪贴板
 
@@ -64,7 +80,7 @@ scripts/build-mac.sh
 scripts/install-mac.sh
 ```
 
-生成文件位于 `dist/声笺.app`。安装脚本验证签名、保留旧版、安装到 `~/Applications` 并启动。更新前先退出旧版并保存要保留的文字。当前采用本地临时签名，未做 Apple 开发者公证。
+生成文件位于 `dist/声笺.app`。安装脚本验证签名、保留旧版、安装到 `~/Applications` 并启动。更新前先退出旧版并保存要保留的文字。当前采用本地临时签名，未做 Apple 开发者公证。升级后 macOS 可能要求再次确认声笺对已有钥匙串条目的访问。构建时由 macOS 的 Tingting 系统语音生成诊断样例，需 Python 3 读取标准 WAV。
 
 ### 开发板
 

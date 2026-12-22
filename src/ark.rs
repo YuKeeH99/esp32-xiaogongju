@@ -100,14 +100,100 @@ fn read_result(data: &[u8]) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-fn request_failure(status: u16) -> String {
-    match status {
-        401 => "方舟 API Key 无效，请在语音设置中更新".into(),
-        403 => "方舟未授权该模型，请检查 Key 的项目和模型权限".into(),
-        404 => "方舟找不到该模型，请核对模型 ID 或接入点".into(),
-        400 | 422 => "方舟不接受当前参数，请选择支持音频理解的豆包模型".into(),
-        429 => "方舟请求受限，请检查配额或稍后重试".into(),
-        _ => format!("方舟请求失败（HTTP {status}）"),
+// Only expose known status codes. Provider messages sometimes include account
+// IDs, credential substrings or request data and must never enter the UI.
+struct Failure {
+    message: String,
+    unavailable: bool,
+}
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            unavailable: false,
+        }
+    }
+}
+impl From<&str> for Failure {
+    fn from(s: &str) -> Self {
+        Self::from(s.to_owned())
+    }
+}
+
+fn failure(status: u16, data: &[u8]) -> Failure {
+    let response = serde_json::from_slice::<Value>(data).unwrap_or_default();
+    let code = response["error"]["code"].as_str().unwrap_or_default();
+    let mut unavailable = false;
+    let text = match (status, code) {
+        (404, "ModelNotOpen") => {
+            unavailable = true;
+            "当前账号未开通这个模型，请在语音设置中检测可用模型（ModelNotOpen）"
+        }
+        (404, "InvalidEndpointOrModel.NotFound") => {
+            unavailable = true;
+            "模型或接入点不存在，或此 Key 无权使用。请检测可用模型（InvalidEndpointOrModel.NotFound）"
+        }
+        (404, "InvalidEndpointOrModel.ModelIDAccessDisabled") => {
+            "此账号必须使用自定义接入点。请在模型 ID 填入有权限的 ep- 接入点。"
+        }
+        (404, "UnsupportedModel") => "当前套餐不支持此模型，请使用方舟推理 API Key。",
+        (404, "PathNotFound" | "InvalidAction") => "方舟未识别 API 路径，请检查请求地址或代理。",
+        (403, "AccountOverdueError") => "方舟账户余额不足，请检查账户状态。",
+        (401, _) => "方舟 API Key 无效，请确认使用了火山方舟项目中的推理密钥。",
+        (403, _) => "方舟拒绝请求，请核对项目、访问限制及模型权限。",
+        (404, _) => "模型或接口不可用，请核对模型 ID、项目权限与接入点。",
+        (400 | 422, _) => "方舟不接受当前参数，请检查模型是否支持音频理解和关闭深度思考。",
+        (429, _) => "方舟请求受限，请检查配额或稍后重试。",
+        _ => "方舟请求失败，请稍后再试。",
+    };
+    Failure {
+        message: format!("HTTP {status} · {text}"),
+        unavailable,
+    }
+}
+
+const MODELS: [&str; 4] = [
+    "doubao-seed-2-2-turbo-261215",
+    "doubao-seed-2-1-lite-260915",
+    "doubao-seed-2-0-lite-260428",
+    "doubao-seed-2-0-mini-260428",
+];
+
+// Only the explicit diagnostics button can try alternatives. It uses one short,
+// bundled synthetic sample and never replays a real recording on a second model.
+pub async fn check_models(settings: &Settings, pcm: &[i16]) -> Result<(String, String), String> {
+    validate(settings)?;
+    if !(8000..=64000).contains(&pcm.len()) {
+        return Err("测试音频长度异常".into());
+    }
+    let selected = settings.model.trim();
+    let mut candidates = vec![selected];
+    if MODELS.contains(&selected) {
+        candidates.extend(MODELS.into_iter().filter(|s| *s != selected));
+    }
+    let mut error = String::new();
+    for candidate in &candidates {
+        let body = transcription(candidate, pcm, "");
+        match execute(settings, body).await {
+            Ok(text) if text.contains("下午") && text.contains("开会") => {
+                return Ok((candidate.to_string(), text));
+            }
+            Ok(_) => return Err("模型可访问，但未正确转写内置测试音频，请更换模型。".into()),
+            Err(e) if e.unavailable => {
+                if error.is_empty() {
+                    error = e.message;
+                }
+            }
+            Err(e) => return Err(e.message),
+        }
+    }
+    if candidates.len() == 1 {
+        Err(error)
+    } else {
+        Err(format!(
+            "内置的 {} 个模型均不可用。首个模型返回 {error}",
+            candidates.len()
+        ))
     }
 }
 
@@ -127,7 +213,7 @@ fn validate(settings: &Settings) -> Result<(), String> {
     Ok(())
 }
 
-async fn execute(settings: &Settings, body: Value) -> Result<String, String> {
+async fn execute(settings: &Settings, body: Value) -> Result<String, Failure> {
     static CLIENT: OnceLock<Result<Client, String>> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
@@ -165,7 +251,7 @@ async fn execute(settings: &Settings, body: Value) -> Result<String, String> {
     post(client, ENDPOINT, &settings.ark_key, body).await
 }
 
-async fn post(client: &Client, endpoint: &str, key: &str, body: Value) -> Result<String, String> {
+async fn post(client: &Client, endpoint: &str, key: &str, body: Value) -> Result<String, Failure> {
     let mut resp = client
         .post(endpoint)
         .bearer_auth(key.trim())
@@ -179,10 +265,7 @@ async fn post(client: &Client, endpoint: &str, key: &str, body: Value) -> Result
                 "无法连接火山方舟，请检查网络"
             }
         })?;
-    if !resp.status().is_success() {
-        // Never echo a provider body, credentials, or transcripts back into diagnostics.
-        return Err(request_failure(resp.status().as_u16()));
-    }
+    let status = resp.status();
     let mut bytes = Vec::new();
     while let Some(block) = resp.chunk().await.map_err(|_| "豆包返回中断")? {
         if bytes.len() + block.len() > MAX_BODY {
@@ -190,7 +273,10 @@ async fn post(client: &Client, endpoint: &str, key: &str, body: Value) -> Result
         }
         bytes.extend(block);
     }
-    read_result(&bytes)
+    if !status.is_success() {
+        return Err(failure(status.as_u16(), &bytes));
+    }
+    read_result(&bytes).map_err(Into::into)
 }
 
 pub async fn transcribe(settings: &Settings, pcm: &[i16]) -> Result<String, String> {
@@ -203,6 +289,7 @@ pub async fn transcribe(settings: &Settings, pcm: &[i16]) -> Result<String, Stri
         transcription(&settings.model, pcm, &settings.keywords),
     )
     .await
+    .map_err(|e| e.message)
 }
 
 pub async fn format_text(settings: &Settings, raw: &str, prompt: &str) -> Result<String, String> {
@@ -213,7 +300,9 @@ pub async fn format_text(settings: &Settings, raw: &str, prompt: &str) -> Result
     if raw.trim().is_empty() || raw.chars().count() > 12000 {
         return Err("待整理原文为空或过长".into());
     }
-    execute(settings, rewrite(&settings.model, raw, prompt)).await
+    execute(settings, rewrite(&settings.model, raw, prompt))
+        .await
+        .map_err(|e| e.message)
 }
 
 #[cfg(test)]
@@ -311,8 +400,29 @@ mod tests {
         assert!(format_text(&cfg, "原文", "  ").await.is_err());
         assert!(format_text(&cfg, "原文", &"语".repeat(601)).await.is_err());
         assert!(transcribe(&cfg, &[]).await.is_err());
-        assert!(request_failure(401).contains("Key"));
-        assert!(request_failure(403).contains("权限"));
-        assert!(request_failure(429).contains("配额"));
+        assert!(failure(401, b"").message.contains("Key"));
+        assert!(failure(403, b"").message.contains("权限"));
+        assert!(failure(429, b"").message.contains("配额"));
+    }
+
+    #[test]
+    fn unavailable_model_is_distinct_from_access_policy_and_missing_route() {
+        for (code, other_model) in [
+            ("ModelNotOpen", true),
+            ("InvalidEndpointOrModel.NotFound", true),
+            ("PathNotFound", false),
+            ("InvalidEndpointOrModel.ModelIDAccessDisabled", false),
+            ("UnsupportedModel", false),
+            ("unknown", false),
+        ] {
+            let bytes =
+                serde_json::to_vec(&json!({"error":{"code":code,"message":"sensitive response"}}))
+                    .unwrap();
+            let e = failure(404, &bytes);
+            assert_eq!(e.unavailable, other_model);
+            assert!(!e.message.contains("sensitive"));
+            assert!(!failure(401, &bytes).unavailable);
+        }
+        assert!(!failure(404, b"<p>bad page</p>").unavailable);
     }
 }

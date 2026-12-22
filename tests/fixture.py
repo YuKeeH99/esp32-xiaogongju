@@ -53,7 +53,17 @@ class Stub(BaseHTTPRequestHandler):
                 samples = stream.readframes(stream.getnframes())
                 assert len(samples) == stream.getnframes() * 2
                 assert max(abs(v) for v in memoryview(samples).cast("h")) > 100
-            checks.append("wav")
+            if "detected" not in checks:
+                assert "不应随测试音频发送的内容" not in hint["text"]
+                if "unavailable" not in checks:
+                    assert req["model"] == "doubao-seed-2-2-turbo-261215"
+                    checks.append("unavailable")
+                    self.reply(404, {"error": {"code": "ModelNotOpen", "message": "private account"}})
+                    return
+                assert req["model"] == "doubao-seed-2-1-lite-260915"
+                checks.append("detected")
+            else:
+                checks.append("wav")
             content = SENTENCE
         elif user["content"] == "模拟拒绝":
             checks.append("denied")
@@ -79,7 +89,7 @@ if __name__ == "__main__":
         try:
             env = dict(os.environ, SJ_SMOKE_PORT=str(server.server_port))
             subprocess.run([".localwork/smoke", *sys.argv[1:]], env=env, timeout=90, check=True)
-            expected = ["list", "denied", "cancel"]
+            expected = ["unavailable", "detected", "list", "denied", "cancel"]
             if "--hardware" in sys.argv:
                 expected.append("wav")
             assert checks == expected, checks

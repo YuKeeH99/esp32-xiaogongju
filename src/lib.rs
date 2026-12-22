@@ -140,12 +140,61 @@ enum Command {
         text: String,
         prompt: String,
     },
+    Check {
+        ticket: String,
+        provider: Engine,
+        sample: String,
+    },
     StopEdit,
     Read {
         ticket: String,
         text: String,
     },
     StopRead,
+}
+
+async fn check_sample(
+    settings: &Settings,
+    provider: Engine,
+    encoded: &str,
+) -> Result<(String, String), String> {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    let data = STANDARD.decode(encoded).map_err(|_| "内置音频解析失败")?;
+    if !(16000..=128000).contains(&data.len()) || !data.len().is_multiple_of(2) {
+        return Err("内置音频长度异常".into());
+    }
+    match provider {
+        Engine::Ark => {
+            let pcm = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .copied()
+                .map(i16::from_le_bytes)
+                .collect::<Vec<_>>();
+            ark::check_models(settings, &pcm).await
+        }
+        Engine::Speech => {
+            if settings.key.is_empty() {
+                return Err("请先保存豆包语音密钥".into());
+            }
+            let (tx, rx) = tokio::sync::mpsc::channel(100);
+            let feed = async move {
+                for frame in data.chunks(wire::PCM_BYTES) {
+                    if tx.send(frame.to_vec()).await.is_err() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            };
+            let (_, result) = tokio::join!(feed, speech::transcribe(&settings.key, "", rx, |_| {}));
+            let text = result?;
+            if !text.contains("开会") || !text.contains("下午") {
+                return Err("已连接实时 ASR，测试语音未正确转写".into());
+            }
+            Ok((String::new(), text))
+        }
+    }
 }
 
 impl Bridge {
@@ -195,6 +244,39 @@ impl Bridge {
                             Err(e) => {
                                 json!({"type":"edited","ticket":ticket,"message":e,"text":text})
                             }
+                        };
+                        app.emit(event);
+                    }));
+                }
+            }
+            Command::Check {
+                ticket,
+                provider,
+                sample,
+            } => {
+                if let Ok(mut w) = app.work.lock() {
+                    if w.id.is_some() || w.manual_edit {
+                        app.emit(
+                            json!({"type":"checked","ticket":ticket,"message":"请先完成当前任务"}),
+                        );
+                        return;
+                    }
+                    w.manual_edit = true;
+                }
+                if let Ok(mut edit) = self.edit.lock() {
+                    let settings = app.settings();
+                    *edit = Some(self.app.rt.spawn(async move {
+                        let result = tokio::time::timeout(
+                            std::time::Duration::from_secs(55),
+                            check_sample(&settings, provider, &sample),
+                        )
+                        .await
+                        .unwrap_or_else(|_| Err("检测超时，请稍后再试".into()));
+                        let event = match result {
+                            Ok((model, text)) => {
+                                json!({"type":"checked","ticket":ticket,"model":model,"text":text})
+                            }
+                            Err(e) => json!({"type":"checked","ticket":ticket,"message":e}),
                         };
                         app.emit(event);
                     }));

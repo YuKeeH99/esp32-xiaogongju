@@ -445,7 +445,7 @@ private struct CredentialForm: View {
     var link: URL {
         URL(
             string: provider == .ark
-                ? "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"
+                ? "https://ark.volcengine.com/region:cn-beijing/apikey"
                 : "https://console.volcengine.com/speech/new/setting/apikeys")!
     }
     var body: some View {
@@ -485,6 +485,7 @@ private struct CredentialForm: View {
                         Button("Seed 2.2 Turbo（默认）") { d.model = Desk.defaultModel }
                         Button("Seed 2.1 Lite") { d.model = "doubao-seed-2-1-lite-260915" }
                         Button("Seed 2.0 Lite") { d.model = "doubao-seed-2-0-lite-260428" }
+                        Button("Seed 2.0 Mini") { d.model = "doubao-seed-2-0-mini-260428" }
                     }.menuStyle(.borderlessButton).fixedSize().font(.caption).foregroundStyle(jade)
                 }
             } else {
@@ -494,6 +495,14 @@ private struct CredentialForm: View {
                     Button(d.reading ? "停止" : "试听") { d.read("你好，这里是声笺。") }
                         .buttonStyle(ActionStyle())
                 }.disabled(!d.hasSpeech)
+            }
+            if saved {
+                HStack(spacing: 10) {
+                    Button(provider == .ark ? "检测可用模型" : "检测实时 ASR") { d.checkConnection(provider) }
+                        .buttonStyle(ActionStyle())
+                    Text(provider == .ark ? "用 2 秒合成语音检测，自动选用首个可用的内置模型。可能计费。" : "用 2 秒合成语音检查实时识别权限。可能计费。")
+                        .font(.caption).foregroundStyle(quiet).fixedSize(horizontal: false, vertical: true)
+                }
             }
         }.disabled(d.busy || d.recording).paper(17)
             .alert("移除" + provider.product + "密钥？", isPresented: $remove) {
@@ -527,6 +536,16 @@ private struct Preferences: View {
                 if !d.keyStatus.isEmpty {
                     Text(d.keyStatus).font(.system(size: 13, weight: .medium)).foregroundStyle(ink)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+                if !d.checkNote.isEmpty {
+                    HStack(alignment: .top) {
+                        Text(d.checkNote).font(.system(size: 13, weight: .medium)).foregroundStyle(ink)
+                            .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Spacer()
+                        if d.checking != nil {
+                            Button("取消检测") { d.cancel() }.buttonStyle(.plain).foregroundStyle(jade)
+                        }
+                    }.padding(12).background(wash, in: RoundedRectangle(cornerRadius: 10))
                 }
                 CredentialForm(d: d, provider: .ark)
                 CredentialForm(d: d, provider: .speech)

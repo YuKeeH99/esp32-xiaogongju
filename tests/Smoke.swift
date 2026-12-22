@@ -122,6 +122,17 @@ struct Smoke {
             d.connected = false
             d.start(binding: args.contains("--hardware") ? nil : "NO-USB-FOR-SIMULATION")
             check(d.hasArk && d.ready, "key reloaded from injected store")
+            d.hotwords = "不应随测试音频发送的内容"
+            let sample = try! Data(contentsOf: URL(fileURLWithPath: ".localwork/check.pcm"))
+            d.checkConnection(.ark, sample: sample)
+            check(
+                wait(8) { !d.busy } && d.modelID == "doubao-seed-2-1-lite-260915" && d.checkNote.contains("开会"),
+                "only a verified speech model replaces an unavailable one")
+            check(
+                pb.string(forType: .string) == "听写 943" && d.items.isEmpty,
+                "probe leaves clipboard and history untouched")
+            d.hotwords = ""
+            d.model = Desk.defaultModel
             d.style = .light
             d.handle(["type": "begin", "id": 1000])
             d.handle(["type": "decoding", "id": 1000])

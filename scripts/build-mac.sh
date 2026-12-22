@@ -10,6 +10,7 @@ app="$staging/声笺.app"
 c="$app/Contents"
 mkdir -p "$c"/{MacOS,Resources}
 cp macos/Info.plist "$c/Info.plist"
+scripts/sample.sh "$c/Resources/SpeechCheck.pcm"
 swift scripts/icon.swift .localwork/ShengJian.iconset
 iconutil -c icns .localwork/ShengJian.iconset -o "$c/Resources/ShengJian.icns"
 if [[ -f THIRD_PARTY.md ]]; then cp THIRD_PARTY.md "$c/Resources/"; fi

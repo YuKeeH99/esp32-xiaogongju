@@ -120,6 +120,9 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var partial = ""
     @Published var status = ""
     @Published var keyStatus = ""
+    @Published var checking: Engine?
+    @Published var checkNote = ""
+    private var checkTicket: String?
     @Published var hotkeyOK = false
     @Published var pressed = false
     @Published var elapsed = 0
@@ -137,6 +140,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
     @Published var model = "" {
         didSet {
+            checkNote = ""
             defaults.set(model, forKey: "model")
             configure()
         }
@@ -289,6 +293,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             }
             defaults.set(!remove, forKey: provider.flag)
             if first && !remove { selected = provider }
+            checkNote = ""
             keyStatus = remove ? "已从钥匙串移除" + provider.product + "密钥。" : provider.product + "密钥已存入 Mac 钥匙串。"
             status = ""
             configure()
@@ -300,6 +305,26 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
 
+    func checkConnection(_ provider: Engine, sample: Data? = nil) {
+        guard started && !busy && !recording && (provider == .ark ? hasArk : hasSpeech) else { return }
+        guard
+            let pcm = sample
+                ?? Bundle.main.url(forResource: "SpeechCheck", withExtension: "pcm").flatMap({
+                    try? Data(contentsOf: $0)
+                })
+        else {
+            checkNote = "未找到测试片段，请重新构建应用"
+            return
+        }
+        stopReading()
+        let ticket = UUID().uuidString
+        checking = provider
+        checkTicket = ticket
+        keyStatus = ""
+        work = "正在检测" + provider.product
+        checkNote = work + "…"
+        send(["op": "check", "provider": provider.rawValue, "ticket": ticket, "sample": pcm.base64EncodedString()])
+    }
     private func configure() {
         guard started else { return }
         let voice = speaker.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -365,7 +390,10 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         message("已取消，剪贴板保持原样")
     }
     private func reset() {
-        if editTicket != nil { send(["op": "stop_edit"]) }
+        if editTicket != nil || checkTicket != nil { send(["op": "stop_edit"]) }
+        if checking != nil { checkNote = "已取消检测" }
+        checking = nil
+        checkTicket = nil
         if let id = active { send(["op": "done", "id": id]) }
         requestTicket = nil
         active = nil
@@ -481,6 +509,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             guard active == id || (id == 0 && !recording) else { return }
             reset()
             message(note)
+            if note.hasPrefix("HTTP") { checkNote = note }
         case "raw" where id == active:
             guard let choice = selection, !text.isEmpty else {
                 reset()
@@ -507,12 +536,29 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             clip.style = choice.style
             clip.text = text
             finish(clip, choice)
+        case "checked":
+            guard let provider = checking, let ticket = checkTicket, ticket == e["ticket"] as? String else {
+                return
+            }
+            let chosen = e["model"] as? String ?? ""
+            let previous = modelID
+            reset()
+            if !note.isEmpty || text.isEmpty {
+                checkNote = note.isEmpty ? "没有收到有效转写" : note
+            } else {
+                if provider == .ark && !chosen.isEmpty { model = chosen }
+                let action =
+                    provider == .ark && previous != modelID ? "已切换到 " + modelID : provider.product + "检测通过"
+                checkNote = action + " · 「" + String(text.prefix(50)) + "」"
+                status = "检测通过，可开始听写"
+            }
         case "audio":
             guard let ticket = voiceTicket, ticket == e["ticket"] as? String else { return }
             guard let data = e["data"] as? String, let bytes = Data(base64Encoded: data),
                 let newPlayer = try? AVAudioPlayer(data: bytes)
             else {
                 stopReading()
+                if page == .speech { keyStatus = note.isEmpty ? "音频无法播放" : note }
                 message(note.isEmpty ? "音频无法播放" : note)
                 return
             }
