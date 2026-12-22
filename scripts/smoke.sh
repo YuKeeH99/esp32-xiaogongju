@@ -11,6 +11,6 @@ if [[ " $* " == *" --hardware "* ]]; then
 fi
 scripts/sample.sh .localwork/check.pcm
 cargo build --locked --features fixture
-swiftc -target arm64-apple-macos14.0 -warnings-as-errors -import-objc-header macos/Bridge.h macos/{State,Views}.swift tests/Smoke.swift \
+swiftc -target arm64-apple-macos14.0 -warnings-as-errors -import-objc-header macos/Bridge.h macos/{CursorInput,State,Views}.swift tests/Smoke.swift \
   -Ltarget/debug -lshengjian -framework IOKit -framework Security -framework CoreFoundation -liconv -o .localwork/smoke
 python3 tests/fixture.py "$@"

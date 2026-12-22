@@ -130,13 +130,21 @@ private struct Hero: View {
         return d.connected ? "按住 BOOT 说话" : "等待连接开发板"
     }
     var detail: String {
+        if d.recording, let name = d.destinationName {
+            return (d.pressed ? "松开 BOOT" : "再次按快捷键") + "输入到 " + name
+        }
         if d.recording { return d.pressed ? "松开 BOOT 完成听写" : "再次点击或按快捷键完成" }
         if !d.work.isEmpty || d.waiting { return "可以取消，剪贴板会保持原样" }
         if !d.ready {
             return d.needsArk ? "自定义 Prompt 需要方舟 API Key" : "保存 API Key 后，按住 BOOT 说话"
         }
         if !d.connected { return d.boardMessage }
-        return d.autoCopy ? "松开自动复制，按 ⌘V 粘贴" : "松开后，在下方选择要复制的文字"
+        switch d.delivery {
+        case .cursor:
+            return d.inputAllowed ? "先点入输入框，松开后自动输入并复制" : "开启自动输入前，松开后可按 ⌘V 粘贴"
+        case .clipboard: return "松开自动复制，按 ⌘V 粘贴"
+        case .history: return "松开后，在下方选择要复制的文字"
+        }
     }
     var body: some View {
         HStack(spacing: 14) {
@@ -278,16 +286,17 @@ private struct Output: View {
 
 private struct Home: View {
     @ObservedObject var d: Desk
+    var success: Bool { d.status.hasPrefix("已复制") || d.status.hasPrefix("已输入") }
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             Hero(d: d)
             Styles(d: d)
             Output(d: d)
             HStack(spacing: 6) {
-                Image(systemName: d.status.hasPrefix("已复制") ? "checkmark.circle.fill" : "info.circle")
+                Image(systemName: success ? "checkmark.circle.fill" : "info.circle")
                 Text(d.status.isEmpty ? "只在听写期间收音，不保存录音" : d.status)
                     .lineLimit(2).help(d.status)
-            }.font(.system(size: 12)).foregroundStyle(d.status.hasPrefix("已复制") ? jade : quiet).frame(
+            }.font(.system(size: 12)).foregroundStyle(success ? jade : quiet).frame(
                 minHeight: 16)
         }
     }
@@ -515,6 +524,71 @@ private struct CredentialForm: View {
     private func commit() { if d.saveKey(provider, entered) { entered = "" } }
 }
 
+private struct DeliverySettings: View {
+    @ObservedObject var d: Desk
+    var detail: String {
+        switch d.delivery {
+        case .cursor:
+            if !d.inputAllowed {
+                return "在系统设置 › 隐私与安全性 › 辅助功能中允许「声笺」。授权前只复制文字。"
+            }
+            return "先点入输入框，再按住 BOOT。松开后自动粘贴并保留剪贴板副本，不按回车。换了输入框或选中文字时只复制。"
+        case .clipboard: return "听写完成后复制到 Mac 剪贴板，按 ⌘V 粘贴。"
+        case .history: return "只存入声笺的剪贴板列表，保留 Mac 剪贴板原有内容。"
+        }
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("听写完成后").font(.headline)
+                Spacer()
+                Picker("听写完成后", selection: $d.delivery) {
+                    ForEach(Delivery.allCases) { mode in Text(mode.title).tag(mode) }
+                }.labelsHidden().pickerStyle(.segmented).frame(maxWidth: 300)
+            }
+            HStack(spacing: 14) {
+                Text(detail).font(.system(size: 13)).foregroundStyle(quiet)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+                if d.needsInputPermission {
+                    Button(d.permissionRequested ? "打开系统设置" : "允许辅助功能") { d.allowInput() }
+                        .buttonStyle(ActionStyle(filled: true))
+                } else if d.delivery == .cursor {
+                    Label("已授权", systemImage: "checkmark.circle.fill").font(.caption).foregroundStyle(jade)
+                }
+            }
+        }.disabled(d.busy || d.recording).paper(17)
+    }
+}
+
+private struct DeliveryMenu: View {
+    @ObservedObject var d: Desk
+    var body: some View {
+        Group {
+            if d.needsInputPermission && d.ready {
+                Button {
+                    d.allowInput()
+                } label: {
+                    Label(d.permissionRequested ? "打开系统设置" : "开启自动输入", systemImage: "text.cursor")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 11).frame(height: 30)
+                        .background(wash, in: RoundedRectangle(cornerRadius: 9))
+                }.buttonStyle(.plain).help("允许声笺使用辅助功能，把听写结果粘贴到光标处")
+            } else {
+                Menu {
+                    Picker("听写完成后", selection: $d.delivery) {
+                        ForEach(Delivery.allCases) { mode in
+                            Label(mode.title, systemImage: mode.icon).tag(mode)
+                        }
+                    }.pickerStyle(.inline)
+                } label: {
+                    Label(d.delivery.title, systemImage: d.delivery.icon)
+                }.menuStyle(.borderlessButton).fixedSize().font(.system(size: 13, weight: .medium))
+            }
+        }.disabled(d.busy || d.recording).foregroundStyle(jade)
+    }
+}
+
 private struct Preferences: View {
     @ObservedObject var d: Desk
     var body: some View {
@@ -547,13 +621,14 @@ private struct Preferences: View {
                         }
                     }.padding(12).background(wash, in: RoundedRectangle(cornerRadius: 10))
                 }
+                if d.ready { DeliverySettings(d: d) }
                 CredentialForm(d: d, provider: .ark)
+                if !d.ready { DeliverySettings(d: d) }
                 CredentialForm(d: d, provider: .speech)
                 VStack(alignment: .leading, spacing: 13) {
                     Text("听写偏好").font(.headline)
                     TextField("专有名词与热词，用逗号隔开，例如 ESP32、Codex", text: $d.hotwords)
                         .textFieldStyle(.roundedBorder).disabled(d.recording || d.busy)
-                    Toggle("完成后自动复制到 Mac 剪贴板", isOn: $d.autoCopy)
                     Toggle("在其他应用中显示听写提示", isOn: $d.floatStatus)
                     Divider()
                     HStack {
@@ -582,6 +657,7 @@ struct MainView: View {
                     Text(d.page.rawValue).font(.system(size: 23, weight: .semibold))
                     Spacer()
                     if d.page == .desk {
+                        DeliveryMenu(d: d).padding(.trailing, 12)
                         Button {
                             d.page = .speech
                         } label: {

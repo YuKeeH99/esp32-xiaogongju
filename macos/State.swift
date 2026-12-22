@@ -106,7 +106,8 @@ enum Vault {
 private struct Selection {
     let style: Style
     let prompt: String
-    let autoCopy: Bool
+    let delivery: Delivery
+    var target: InputTarget?
     let pasteboardVersion: Int
 }
 
@@ -164,7 +165,16 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         }
     }
     @Published var instruction = templates[0].1 { didSet { defaults.set(instruction, forKey: "prompt") } }
-    @Published var autoCopy = true { didSet { defaults.set(autoCopy, forKey: "autoCopy") } }
+    @Published var delivery = Delivery.cursor {
+        didSet { defaults.set(delivery.rawValue, forKey: "delivery") }
+    }
+    @Published private(set) var inputAllowed = false
+    @Published private(set) var permissionRequested = false
+    var autoCopy: Bool { delivery != .history }
+    var needsInputPermission: Bool { delivery == .cursor && !inputAllowed }
+    var destinationName: String? { selection?.target?.appName }
+    private let cursor: CursorInput
+    private var confirmation: UUID?
     @Published var floatStatus = true { didSet { defaults.set(floatStatus, forKey: "floatStatus") } }
     let defaults: UserDefaults
     let board: NSPasteboard
@@ -204,6 +214,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
 
     init(
         defaults: UserDefaults = .standard, board: NSPasteboard = .general,
+        cursor: CursorInput = .system,
         readSecret: @escaping (Engine) throws -> String = Vault.fetch,
         writeSecret: @escaping (Engine, String) throws -> Void = Vault.save
     ) {
@@ -211,6 +222,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         self.writeSecret = writeSecret
         self.defaults = defaults
         self.board = board
+        self.cursor = cursor
         base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
             "Library/Application Support/ShengJian")
         model = defaults.string(forKey: "model") ?? Self.defaultModel
@@ -219,9 +231,37 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         instruction = defaults.string(forKey: "prompt") ?? templates[0].1
         speaker = defaults.string(forKey: "speaker") ?? Self.defaultSpeaker
         hotwords = defaults.string(forKey: "hotwords") ?? ""
-        autoCopy = defaults.object(forKey: "autoCopy") as? Bool ?? true
+        delivery = Delivery.load(defaults)
+        inputAllowed = cursor.authorized()
         floatStatus = defaults.object(forKey: "floatStatus") as? Bool ?? true
         super.init()
+    }
+
+    func refreshInputPermission() {
+        let granted = cursor.authorized()
+        if inputAllowed != granted { inputAllowed = granted }
+        if granted && permissionRequested { permissionRequested = false }
+    }
+
+    func focusChanged(to pid: pid_t?) {
+        // Leaving the app invalidates the pending paste even if the person switches back later.
+        if case .field(let initial) = selection?.target, initial.pid != pid {
+            selection?.target = .unavailable("输入位置已变化")
+        }
+    }
+
+    func allowInput() {
+        guard !busy && !recording else { return }
+        delivery = .cursor
+        refreshInputPermission()
+        if !inputAllowed {
+            if permissionRequested {
+                CursorInput.openSettings()
+            } else {
+                permissionRequested = true
+                CursorInput.requestPermission()
+            }
+        }
     }
 
     func loadKeys() {
@@ -258,6 +298,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func shutdown() {
+        confirmation = nil
         timer?.invalidate()
         stopReading()
         send(["op": "stop_edit"])
@@ -355,10 +396,20 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if let event = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any] { handle(event) }
         }
     }
-    private func snapshot() -> Selection {
-        Selection(style: style, prompt: instruction, autoCopy: autoCopy, pasteboardVersion: board.changeCount)
+    private func snapshot(live: Bool = false) -> Selection {
+        let version = board.changeCount
+        // An explicit rewrite or copying a history entry must never type into another app.
+        var target: InputTarget?
+        if live && delivery == .cursor {
+            refreshInputPermission()
+            target = cursor.capture()
+        }
+        return Selection(
+            style: style, prompt: instruction, delivery: delivery, target: target,
+            pasteboardVersion: version)
     }
     private func message(_ text: String, sticky: Bool = false) {
+        confirmation = nil
         status = text
         notify?(text, sticky)
         stateChanged?()
@@ -419,16 +470,42 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     private func finish(_ clip: Clip, _ choice: Selection) {
         store(clip)
         reset()
-        if choice.autoCopy {
-            if board.changeCount != choice.pasteboardVersion {
-                message("剪贴板已有新内容，听写已存入列表")
-            } else if write(clip.text) {
-                message(clip.warning.isEmpty ? "已复制，按 ⌘V 粘贴" : "已复制 · " + clip.warning)
-            } else {
-                message("复制失败，文字已保留在列表中")
-            }
-        } else {
+        guard choice.delivery != .history && autoCopy else {
             message(clip.warning.isEmpty ? "已保存到声笺列表" : clip.warning)
+            return
+        }
+        guard board.changeCount == choice.pasteboardVersion else {
+            message("剪贴板已有新内容，听写已存入列表")
+            return
+        }
+        guard write(clip.text) else {
+            message("复制失败，文字已保留在列表中")
+            return
+        }
+        guard let target = choice.target, delivery == .cursor, clip.warning.isEmpty else {
+            message(clip.warning.isEmpty ? "已复制，按 ⌘V 粘贴" : "已复制 · " + clip.warning)
+            return
+        }
+        let version = board.changeCount
+        switch cursor.paste(into: target, clipboardUnchanged: { self.board.changeCount == version }) {
+        case .skipped(let why):
+            message(
+                board.changeCount == version
+                    ? "已复制 · " + why + "，可按 ⌘V 粘贴" : "剪贴板已有新内容，听写已存入列表")
+        case .posted(let field):
+            let ticket = UUID()
+            confirmation = ticket
+            // Check cursor movement only. Never read the editor's value or send a second paste.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.26) { [weak self] in
+                guard let self, self.confirmation == ticket, !self.recording, !self.busy else { return }
+                if self.board.changeCount != version {
+                    self.message("听写已存入列表，剪贴板已有新内容")
+                } else if self.cursor.didInsert(into: field) {
+                    self.message("已输入到 " + field.appName + " · 已复制")
+                } else {
+                    self.message("已复制 · 若输入框未显示，请按 ⌘V 粘贴")
+                }
+            }
         }
     }
     private func format(_ clip: Clip, _ choice: Selection) {
@@ -488,11 +565,12 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             stopReading()
             reset()
             active = id
-            selection = snapshot()
+            selection = snapshot(live: true)
             recording = true
             pressed = e["button"] as? Bool ?? false
             waveform = Array(repeating: 0.0, count: 64)
-            message(pressed ? "正在听，松开 BOOT 完成" : "正在听，再按一次结束", sticky: true)
+            let hint = pressed ? "松开 BOOT" : "再按一次"
+            message("正在听，" + hint + (destinationName.map { "输入到 " + $0 } ?? "完成"), sticky: true)
         case "meter" where id == active && recording:
             elapsed = e["ms"] as? Int ?? elapsed
             waveform.removeFirst()
@@ -558,8 +636,8 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
                 let newPlayer = try? AVAudioPlayer(data: bytes)
             else {
                 stopReading()
-                if page == .speech { keyStatus = note.isEmpty ? "音频无法播放" : note }
-                message(note.isEmpty ? "音频无法播放" : note)
+                let reason = note.isEmpty ? "音频无法播放" : note
+                if page == .speech { keyStatus = reason } else { message(reason) }
                 return
             }
             player = newPlayer

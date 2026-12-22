@@ -89,7 +89,7 @@ if __name__ == "__main__":
         try:
             env = dict(os.environ, SJ_SMOKE_PORT=str(server.server_port))
             subprocess.run([".localwork/smoke", *sys.argv[1:]], env=env, timeout=90, check=True)
-            expected = ["unavailable", "detected", "list", "denied", "cancel"]
+            expected = ["unavailable", "detected", "list", "list", "denied", "cancel"]
             if "--hardware" in sys.argv:
                 expected.append("wav")
             assert checks == expected, checks

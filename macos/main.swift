@@ -31,6 +31,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var handler: EventHandlerRef?
     private var toast: NSPanel?
     private var dismiss: DispatchWorkItem?
+    private var accessTimer: Timer?
     private var iconName = ""
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -65,9 +66,28 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         desk.notify = { [weak self] text, sticky in self?.display(text, sticky: sticky) }
         registerShortcut()
         desk.start()
+        let notifications = NSWorkspace.shared.notificationCenter
+        for name in [
+            NSWorkspace.didActivateApplicationNotification, NSWorkspace.activeSpaceDidChangeNotification,
+            NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification,
+        ] {
+            notifications.addObserver(self, selector: #selector(focusChanged(_:)), name: name, object: nil)
+        }
+        accessTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            guard let self, self.desk.permissionRequested else { return }
+            self.desk.refreshInputPermission()
+        }
         if !desk.ready { desk.page = .speech }
         refresh()
         show()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) { desk.refreshInputPermission() }
+
+    @objc private func focusChanged(_ notification: Notification) {
+        let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        desk.focusChanged(to: app?.processIdentifier)
     }
 
     private func registerShortcut() {
@@ -105,7 +125,10 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         else { return }
         let content = NSHostingView(
             rootView: HStack(spacing: 10) {
-                Image(systemName: desk.recording ? "waveform" : "doc.on.clipboard").foregroundStyle(Color.mint)
+                Image(
+                    systemName: desk.recording
+                        ? "waveform" : (text.hasPrefix("已输入") ? "checkmark.circle.fill" : "doc.on.clipboard")
+                ).foregroundStyle(Color.mint)
                 Text(text).font(.system(size: 14, weight: .medium)).lineLimit(3).foregroundStyle(Color.white)
             }.padding(.horizontal, 19).padding(.vertical, 14).frame(maxWidth: 450)
                 .background(
@@ -195,6 +218,8 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return true
     }
     func applicationWillTerminate(_ notification: Notification) {
+        accessTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
         desk.shutdown()
         if let hot { UnregisterEventHotKey(hot) }
         if let handler { RemoveEventHandler(handler) }
