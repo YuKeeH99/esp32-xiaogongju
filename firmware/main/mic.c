@@ -9,8 +9,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "ptt.h"
 
-enum { PIN_BCLK = 5, PIN_WS = 4, PIN_DATA = 6, PIN_PTT = 0 };
+enum { PIN_BCLK = 5, PIN_WS = 4, PIN_DATA = 6, PIN_PTT = 0, PIN_TOUCH = 11 };
 enum { FRAME = 320, RATE = 16000, MAX_FRAMES = 50 * 120, LEASE_MS = 2500 };
 enum { BEACON = 1, BEGIN = 2, AUDIO = 3, END = 4, ABORT = 5, FAULT = 6 };
 enum { HOST = 1, BUTTON = 2, LIMIT = 3, LOST = 4, AUDIO_ERROR = 5, CANCELLED = 6 };
@@ -18,6 +19,7 @@ enum { HOST = 1, BUTTON = 2, LIMIT = 3, LOST = 4, AUDIO_ERROR = 5, CANCELLED = 6
 static i2s_chan_handle_t rx;
 static uint32_t session, seq;
 static uint8_t recording;
+static uint8_t owner;
 static int64_t last_ping = -LEASE_MS, tail_at;
 static int32_t stereo[FRAME * 2];
 static int16_t mono[FRAME];
@@ -75,6 +77,7 @@ static void stop_capture(uint8_t kind, uint8_t why) {
     if (!recording) return;
     i2s_channel_disable(rx);
     recording = 0;
+    owner = PTT_NONE;
     tail_at = 0;
     send_frame(kind, why, NULL, 0);
 }
@@ -153,31 +156,36 @@ void app_main(void) {
     gpio_config_t btn = {.pin_bit_mask = 1ULL << PIN_PTT, .mode = GPIO_MODE_INPUT,
                          .pull_up_en = GPIO_PULLUP_ENABLE};
     ESP_ERROR_CHECK(gpio_config(&btn));
+    gpio_config_t touch = {.pin_bit_mask = 1ULL << PIN_TOUCH, .mode = GPIO_MODE_INPUT,
+                           .pull_down_en = GPIO_PULLDOWN_ENABLE};
+    ESP_ERROR_CHECK(gpio_config(&touch));
     bool ok = setup_i2s() == ESP_OK;
-    int64_t next_hello = 0, changed = 0;
-    bool raw = false, pressed = false;
+    int64_t next_hello = 0;
+    ptt_inputs_t inputs = ptt_init(millis());
+    uint8_t last_flags = 0;
     for (;;) {
         int64_t now = millis();
         if (ok) {
             commands();
-            bool down = !gpio_get_level(PIN_PTT);
-            if (raw != down) {
-                raw = down;
-                changed = now;
-            } else if (pressed != raw && now - changed >= 24) {
-                pressed = raw;
-                if (pressed && recording == BUTTON && tail_at) tail_at = 0;
-                else if (pressed) start_capture(BUTTON);
-                else if (recording == BUTTON && !tail_at) tail_at = now + 140;
+            ptt_edges_t edges = ptt_scan(&inputs, now, !gpio_get_level(PIN_PTT), gpio_get_level(PIN_TOUCH));
+            if (recording == BUTTON) {
+                if (edges.pressed & owner) tail_at = 0;
+                if ((edges.released & owner) && !tail_at) tail_at = now + 140;
+            } else if (!recording && edges.pressed) {
+                start_capture(BUTTON);
+                if (recording == BUTTON) owner = ptt_pick(edges);
             }
             if (recording && now - last_ping >= LEASE_MS) stop_capture(ABORT, LOST);
         }
         if (recording) {
             pump();
         } else {
-            if (now >= next_hello && usb_serial_jtag_is_connected()) {
+            uint8_t flags = ok ? ptt_flags(&inputs) : AUDIO_ERROR;
+            if ((now >= next_hello || ((flags ^ last_flags) & (TOUCH_ARMED | TOUCH_DOWN))) &&
+                usb_serial_jtag_is_connected()) {
                 static const char board[] = "shengjian-s3/1";
-                send_frame(ok ? BEACON : FAULT, ok ? 0 : AUDIO_ERROR, board, sizeof board - 1);
+                send_frame(ok ? BEACON : FAULT, flags, board, sizeof board - 1);
+                last_flags = flags;
                 next_hello = now + 500;
             }
             vTaskDelay(pdMS_TO_TICKS(5));

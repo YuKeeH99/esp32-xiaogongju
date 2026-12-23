@@ -14,6 +14,26 @@
 
 如果不方便按住板子，可按 **Control + Option + 空格** 开始，再按一次结束。也能用窗口或菜单栏的听写按钮。单次最长 120 秒。关闭窗口后菜单栏仍可用，按 ⌘Q 完全退出。
 
+## 外接触摸按键
+
+使用支持 G11 的新固件，可保留原来的 BOOT 和 Mac 0.3.0 应用。触摸白圈并保持，说完松开，和 BOOT 一样自动转写、按需整理和输入。旧版应用里的「松开 BOOT」也指松开触摸板，两个按键各自独立。
+
+![ESP32-S3 上排与三脚触摸板对照](docs/touch-wiring.svg)
+
+**先拔掉 USB 并断开其他电源**，用三根母对母杜邦线逐根接。这份针序只对应图示 21 针长排的底板。以实物丝印和底板引脚对应关系为准，换了板型或方向请重新核对。蓝色模块白圈在上，三根针朝下，ESP32 的 USB 口在左。
+
+| 蓝色模块 | 开发板 | 上方黄色长排针 |
+| --- | --- | --- |
+| 左脚 GND | GND | 最右一针 |
+| 中脚 VCC | 3V3 | 右起第 2 针，在 EN 和 GND 之间 |
+| 右脚 SIG | G11 / GPIO11 | 左起第 3 针，在 G12 和 G10 之间 |
+
+不要接 5V、EN、G0 或麦克风引脚。此处接收 3.3 V 数字电平，GPIO11 设为下拉输入，模块需在松开时输出低电平、触摸时输出高电平。不同 [TTP223 类模块](https://www.tontek.com.tw/product/product2?idx=243&lang=) 的输出极性和自锁模式可以不同，使用前请确认具体模块。选脚参考[乐鑫 ESP32-S3 GPIO 表](https://docs.espressif.com/projects/esp-idf/en/latest/esp32s3/api-reference/peripherals/gpio.html)和[小智面包板音频引脚](https://docs.xiaozhi.me/zh/hardware/breadboard-esp32-s3.html)。
+
+1. 更新[板端应用](#开发板)，然后断电接线。接回同一个 USB 口，头 2 秒别碰白圈。若检测到上电时触摸脚一直为高，本次启动将禁用外接触摸，BOOT 仍可用。
+2. 首次建议先完全退出声笺，在 ESP-IDF 环境中执行 `python scripts/touch_check.py --serial "$SERIAL"`。它只监听状态，不向板子发送录音许可，不访问云端。看到就绪后碰住白圈约 1 秒，再松开。通过条件为 G11 低 → 高 → 低。
+3. 测试通过且脚本退出后再打开声笺，点进输入框，碰住白圈等「正在听」再开口。松开后检查文字。没有检测到释放时请先断电核对触摸模块是否为自锁型，勿继续试录。
+
 ## 选择文字去向
 
 「语音设置」→「听写完成后」可切换三种模式。自动输入针对本次听写的最终文字，选用自定义 Prompt 时会等成稿返回。
@@ -105,6 +125,7 @@ scripts/install-mac.sh
 | I²S WS / LRCK | 4 |
 | I²S DIN | 6，Philips 左声道，24 位有效数据 |
 | BOOT | 0，低电平按下 |
+| 外接触摸 SIG | 11，3.3 V 数字输入，高电平触摸，可不接 |
 
 先退出声笺和串口监视器。使用已安装的 ESP-IDF 6.0.1 开发环境及其 Python、esptool 5 和 pyserial。在已运行对应 SDK 的 `export.sh` 的终端中执行。
 
@@ -135,6 +156,8 @@ cargo fmt --check
 cargo clippy --all-targets --all-features --locked -- -D warnings
 cargo test --locked
 python -m unittest discover -s tests -p 'test_*.py'
+mkdir -p .localwork
+cc -std=c11 -Wall -Wextra -Werror tests/test_ptt.c -o .localwork/test_ptt && .localwork/test_ptt
 scripts/smoke.sh --render
 ```
 
