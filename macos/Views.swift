@@ -297,6 +297,12 @@ private struct Home: View {
                 Image(systemName: success ? "checkmark.circle.fill" : "info.circle")
                 Text(d.status.isEmpty ? "只在听写期间收音，不保存录音" : d.status)
                     .lineLimit(2).help(d.status)
+                if d.delivery == .cursor && d.inputAllowed {
+                    Spacer(minLength: 6)
+                    Button(d.checkingInput ? "取消检测" : "检测输入框") { d.checkInput() }
+                        .buttonStyle(.plain).foregroundStyle(jade).fixedSize().disabled(d.busy || d.recording)
+                        .help("点一下，再切到想输入的地方。5 秒后只检查光标，不录音或粘贴。")
+                }
             }.font(.system(size: 12)).foregroundStyle(success ? jade : quiet).frame(
                 minHeight: 16)
         }

@@ -77,6 +77,7 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
         accessTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             guard let self, self.desk.permissionRequested else { return }
             self.desk.refreshInputPermission()
+            if self.desk.inputAllowed { self.prepareEditor(NSWorkspace.shared.frontmostApplication) }
         }
         if !desk.ready { desk.page = .speech }
         refresh()
@@ -88,6 +89,18 @@ final class Controller: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func focusChanged(_ notification: Notification) {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         desk.focusChanged(to: app?.processIdentifier)
+        if notification.name == NSWorkspace.didActivateApplicationNotification {
+            prepareEditor(app)
+        }
+    }
+
+    private func prepareEditor(_ app: NSRunningApplication?) {
+        guard desk.delivery == .cursor, let app, app.bundleIdentifier == EditorPreparation.chat else { return }
+        // Let the activation finish. This never acquires a paste target.
+        DispatchQueue.main.async { [weak self] in
+            guard self?.desk.delivery == .cursor, NSWorkspace.shared.frontmostApplication == app else { return }
+            CursorInput.prepareChat(app)
+        }
     }
 
     private func registerShortcut() {

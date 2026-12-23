@@ -56,6 +56,131 @@ struct Smoke {
     }
     static func pause(_ s: TimeInterval) { wait(s) { false } }
 
+    // Distinct opaque elements, with all metadata provided locally. No AX
+    // calls to a running editor and no access to draft or clipboard contents.
+    static func testEditorFocus() {
+        var preparation = EditorPreparation()
+        var enables = 0
+        func request(_ pid: pid_t, _ now: Double, _ success: Bool = true) {
+            preparation.prepare(pid: pid, now: now) {
+                enables += 1
+                return success
+            }
+        }
+        request(10, 0, false)
+        request(10, 0.1)
+        request(10, 0.5)
+        request(10, 2)
+        check(enables == 2, "retry a failed preparation without restarting Electron's activation delay")
+        request(11, 2.1)
+        check(enables == 3, "a new editor process prepares independently")
+
+        let app = AXUIElementCreateApplication(4500)
+        let root = AXUIElementCreateApplication(4501)
+        let window = AXUIElementCreateApplication(4502)
+        let otherWindow = AXUIElementCreateApplication(4503)
+        let container = AXUIElementCreateApplication(4504)
+        let input = AXUIElementCreateApplication(4505)
+        let pid: pid_t = 4500
+        var owner = pid
+        var queries = 0
+        var keys = Set<String>()
+        var writable = true
+        var localFocus: AXUIElement? = container
+        var systemFocus: AXUIElement? = input
+        var focusedWindow: AXUIElement? = window
+        var outer: [String: CFTypeRef] = [kAXRoleAttribute: "AXGroup" as CFString]
+        func caret(_ length: Int) -> AXValue {
+            var range = CFRange(location: 3, length: length)
+            return AXValueCreate(.cfRange, &range)!
+        }
+        var editor: [String: CFTypeRef] = [
+            kAXRoleAttribute: kAXTextAreaRole as CFString, kAXFocusedAttribute: kCFBooleanTrue!,
+            kAXSelectedTextRangeAttribute: caret(0), kAXWindowAttribute: window,
+            kAXNumberOfCharactersAttribute: NSNumber(value: 3),
+        ]
+        let reader = EditorFocus(
+            read: { element, key in
+                keys.insert(key)
+                if CFEqual(element, root) { return key == kAXFocusedUIElementAttribute ? systemFocus : nil }
+                if CFEqual(element, app) { return key == kAXFocusedWindowAttribute ? focusedWindow : localFocus }
+                return CFEqual(element, input) ? editor[key] : outer[key]
+            },
+            owner: { CFEqual($0, input) ? owner : pid },
+            canSetRange: { _ in writable },
+            systemWide: {
+                queries += 1
+                return root
+            })
+        func target(_ chat: Bool = true) -> InputField? {
+            if case .field(let field) = reader.resolve(app: app, pid: pid, name: "模拟", chat: chat) {
+                return field
+            }
+            return nil
+        }
+        check(target(false) == nil && queries == 0, "unrelated apps do not query system focus")
+        check(target()?.offset == 3 && queries == 1, "focused ChatGPT editor underneath a container")
+        localFocus = nil
+        check(target()?.count == 3, "system focus when application has no focus reference")
+        focusedWindow = nil
+        check(target() != nil, "derive a missing window only from a focused field")
+        editor[kAXWindowAttribute] = nil
+        check(target() == nil, "reject unverifiable editor window")
+        focusedWindow = window
+        editor[kAXWindowAttribute] = otherWindow
+        check(target() == nil, "never redirect to another window in the same app")
+        editor[kAXWindowAttribute] = window
+        owner += 1
+        check(target() == nil, "system focus must belong to original app")
+        owner = pid
+        editor[kAXFocusedAttribute] = kCFBooleanFalse
+        check(target() == nil, "ignore stale system focus")
+        editor[kAXFocusedAttribute] = kCFBooleanTrue
+        editor[kAXSelectedTextRangeAttribute] = caret(4)
+        check(target() == nil, "system focus preserves selection")
+        editor[kAXSelectedTextRangeAttribute] = nil
+        check(target() == nil, "no alternate target without a caret")
+        editor[kAXSelectedTextRangeAttribute] = caret(0)
+        localFocus = container
+        let initialQueries = queries
+        for (key, value) in [
+            (kAXSubroleAttribute, kAXSecureTextFieldSubrole as CFTypeRef),
+            ("AXProtectedContent", kCFBooleanTrue as CFTypeRef),
+            (kAXSelectedTextRangeAttribute, caret(1) as CFTypeRef),
+            (kAXEnabledAttribute, kCFBooleanFalse as CFTypeRef),
+            ("AXEditable", kCFBooleanFalse as CFTypeRef),
+        ] {
+            outer[key] = value
+            check(target() == nil && queries == initialQueries, "explicit field restrictions are final")
+            outer[key] = nil
+        }
+        localFocus = input
+        check(target() != nil && queries == initialQueries, "direct text area keeps the original path")
+        editor[kAXRoleAttribute] = "AXGroup" as CFString
+        check(target() != nil && queries == initialQueries, "rich editor with focused writable caret")
+        writable = false
+        check(target() == nil, "unwritable group is never treated as a text field")
+        editor[kAXRoleAttribute] = kAXTextAreaRole as CFString
+        localFocus = container
+        systemFocus = container
+        outer[kAXRoleAttribute] = "AXStaticText" as CFString
+        outer[kAXParentAttribute] = input
+        check(target()?.offset == 3, "text child under a focused editor")
+        editor[kAXFocusedAttribute] = kCFBooleanFalse
+        check(target() == nil, "nonfocused ancestor cannot receive text")
+        outer[kAXParentAttribute] = container
+        check(target() == nil, "stop on invalid focus cycle")
+        systemFocus = nil
+        localFocus = nil
+        check(target() == nil, "no target when both focus routes are empty")
+        check(
+            keys.isSubset(of: [
+                kAXFocusedWindowAttribute, kAXFocusedUIElementAttribute, kAXFocusedAttribute, kAXParentAttribute,
+                kAXWindowAttribute, kAXRoleAttribute, kAXSubroleAttribute, kAXSelectedTextRangeAttribute,
+                kAXNumberOfCharactersAttribute, kAXEnabledAttribute, "AXProtectedContent", "AXEditable",
+            ]), "only cursor metadata and focus references, no content or child traversal")
+    }
+
     @MainActor
     static func snapshot(_ d: Desk, _ name: String) {
         let view = NSHostingView(rootView: MainView(d: d))
@@ -75,6 +200,7 @@ struct Smoke {
     }
 
     @MainActor static func main() {
+        testEditorFocus()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let args = CommandLine.arguments
@@ -129,7 +255,27 @@ struct Smoke {
         d.keyStatus = ""
         d.page = .desk
         if args.contains("--render") { snapshot(d, "idle") }
+        let version = pb.changeCount
+        d.checkInput(after: 0.02)
+        check(wait(1) { !d.checkingInput } && d.status.contains("已识别 文本编辑"), "one-shot cursor check")
+        check(
+            !d.recording && !d.busy && d.items.isEmpty && editor.posts == 0 && pb.changeCount == version,
+            "checking a cursor never starts dictation or touches the clipboard")
+        d.checkInput(after: 0.02)
+        d.checkInput()
+        pause(0.04)
+        check(d.status.contains("已取消") && !d.checkingInput, "cancel pending cursor check")
+        d.checkInput(after: 0.02)
+        d.delivery = .clipboard
+        check(!d.checkingInput, "leaving cursor mode cancels pending inspection")
+        d.delivery = .cursor
+        editor.unavailable = "密码框不自动输入"
+        d.checkInput(after: 0.02)
+        check(wait(1) { !d.checkingInput } && d.status.contains("密码框"), "preview shows reason for refusal")
+        editor.unavailable = nil
+        d.checkInput(after: 0.02)
         d.handle(["type": "begin", "id": 900])
+        check(!d.checkingInput && d.recording, "starting dictation cancels any pending preview")
         d.handle(["type": "partial", "text": "临时文字", "id": 900])
         check(pb.string(forType: .string) == nil && editor.posts == 0, "partials never copied or pasted")
         d.handle(["type": "raw", "id": 900, "text": "明天下午3点开会，记得带上 ESP32 开发板。", "ms": 4250, "source": "豆包大模型"])

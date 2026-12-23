@@ -169,13 +169,18 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
     @Published var instruction = templates[0].1 { didSet { defaults.set(instruction, forKey: "prompt") } }
     @Published var delivery = Delivery.cursor {
-        didSet { defaults.set(delivery.rawValue, forKey: "delivery") }
+        didSet {
+            defaults.set(delivery.rawValue, forKey: "delivery")
+            if delivery != .cursor && checkingInput { message("已取消输入框检测") }
+        }
     }
     @Published private(set) var inputAllowed = false
     @Published private(set) var permissionRequested = false
     var autoCopy: Bool { delivery != .history }
     var needsInputPermission: Bool { delivery == .cursor && !inputAllowed }
     var destinationName: String? { selection?.target?.appName }
+    @Published private var inputCheck: Timer?
+    var checkingInput: Bool { inputCheck != nil }
     private let cursor: CursorInput
     private var confirmation: UUID?
     @Published var floatStatus = true { didSet { defaults.set(floatStatus, forKey: "floatStatus") } }
@@ -246,6 +251,36 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         if granted && permissionRequested { permissionRequested = false }
     }
 
+    // A user-initiated, one-shot preview. Never cache the field for a take.
+    func checkInput(after delay: TimeInterval = 5) {
+        guard delivery == .cursor, !recording, !busy, confirmation == nil else { return }
+        if checkingInput {
+            message("已取消输入框检测")
+            return
+        }
+        refreshInputPermission()
+        guard inputAllowed else {
+            message(CursorInput.permissionHint)
+            return
+        }
+        message("请在 5 秒内点入目标输入框。只检查光标，不录音、不粘贴。")
+        let expires = Date().addingTimeInterval(delay + 1)
+        inputCheck = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] timer in
+            guard let self, self.inputCheck === timer else { return }
+            self.inputCheck = nil
+            guard self.delivery == .cursor, !self.recording, !self.busy else { return }
+            guard Date() <= expires else {
+                self.message("输入框检测已过期，请重试")
+                return
+            }
+            self.refreshInputPermission()
+            switch self.cursor.capture() {
+            case .field(let field): self.message("已识别 " + field.appName + " 输入框，本次未粘贴")
+            case .unavailable(let why): self.message("输入框检测 · " + why)
+            }
+        }
+    }
+
     func focusChanged(to pid: pid_t?) {
         // Leaving the app invalidates the pending paste even if the person switches back later.
         if case .field(let initial) = selection?.target, initial.pid != pid {
@@ -301,6 +336,8 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     }
 
     func shutdown() {
+        inputCheck?.invalidate()
+        inputCheck = nil
         confirmation = nil
         timer?.invalidate()
         stopReading()
@@ -412,6 +449,10 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             pasteboardVersion: version)
     }
     private func message(_ text: String, sticky: Bool = false) {
+        if let timer = inputCheck {
+            timer.invalidate()
+            inputCheck = nil
+        }
         confirmation = nil
         status = text
         notify?(text, sticky)
