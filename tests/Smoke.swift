@@ -96,7 +96,12 @@ struct Smoke {
             defaults.removePersistentDomain(forName: suite)
             d.shutdown()
         }
-        d.connected = true
+        d.handle(["type": "connection", "connected": true])
+        check(!d.touchReady && d.triggerHint == "按住 BOOT", "older BOOT firmware")
+        d.handle(["type": "connection", "connected": true, "touch": "blocked"])
+        check(d.touchBlocked && !d.touchReady, "touch unavailable after power-on lockout")
+        d.handle(["type": "connection", "connected": true, "touch": "ready"])
+        check(!d.touchBlocked && d.triggerHint.contains("白圈"), "touch and BOOT ready")
         d.hotkeyOK = true
         d.floatStatus = false
         check(d.style == .raw && d.selected == .ark && d.autoCopy && !d.ready, "cloud defaults and key required")

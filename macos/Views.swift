@@ -127,18 +127,19 @@ private struct Hero: View {
         if !d.work.isEmpty { return d.work }
         if d.waiting { return "正在启动" }
         if !d.ready { return "连接" + d.credentialNeeded.product }
-        return d.connected ? "按住 BOOT 说话" : "等待连接开发板"
+        return d.connected ? d.triggerHint + " 说话" : "等待连接开发板"
     }
     var detail: String {
         if d.recording, let name = d.destinationName {
-            return (d.pressed ? "松开 BOOT" : "再次按快捷键") + "输入到 " + name
+            return (d.pressed ? "松开后" : "再次按快捷键后") + "输入到 " + name
         }
-        if d.recording { return d.pressed ? "松开 BOOT 完成听写" : "再次点击或按快捷键完成" }
+        if d.recording { return d.pressed ? "松开后完成听写" : "再次点击或按快捷键完成" }
         if !d.work.isEmpty || d.waiting { return "可以取消，剪贴板会保持原样" }
         if !d.ready {
-            return d.needsArk ? "自定义 Prompt 需要方舟 API Key" : "保存 API Key 后，按住 BOOT 说话"
+            return d.needsArk ? "自定义 Prompt 需要方舟 API Key" : "保存 API Key 后，按住按键说话"
         }
         if !d.connected { return d.boardMessage }
+        if d.touchBlocked { return "触摸未启用。请松开白圈后重新上电，或使用 BOOT。" }
         switch d.delivery {
         case .cursor:
             return d.inputAllowed ? "先点入输入框，松开后自动输入并复制" : "开启自动输入前，松开后可按 ⌘V 粘贴"
@@ -532,7 +533,7 @@ private struct DeliverySettings: View {
             if !d.inputAllowed {
                 return "在系统设置 › 隐私与安全性 › 辅助功能中允许「声笺」。授权前只复制文字。"
             }
-            return "先点入输入框，再按住 BOOT。松开后自动粘贴并保留剪贴板副本，不按回车。换了输入框或选中文字时只复制。"
+            return "先点入输入框，再" + d.triggerHint + "。松开后自动粘贴并保留剪贴板副本，不按回车。换了输入框或选中文字时只复制。"
         case .clipboard: return "听写完成后复制到 Mac 剪贴板，按 ⌘V 粘贴。"
         case .history: return "只存入声笺的剪贴板列表，保留 Mac 剪贴板原有内容。"
         }
@@ -634,7 +635,7 @@ private struct Preferences: View {
                     HStack {
                         Text("全局快捷键").foregroundStyle(quiet)
                         Spacer()
-                        Text(d.hotkeyOK ? "Control + Option + 空格" : "快捷键注册失败，请使用 BOOT 或听写按钮")
+                        Text(d.hotkeyOK ? "Control + Option + 空格" : "快捷键注册失败，请使用实体按键或听写按钮")
                     }
                     HStack {
                         Text("开发板").foregroundStyle(quiet)

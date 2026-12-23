@@ -114,6 +114,9 @@ private struct Selection {
 final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
     @Published var page = Page.desk
     @Published var connected = false
+    @Published private(set) var touchReady = false
+    @Published private(set) var touchBlocked = false
+    var triggerHint: String { touchReady ? "按住白圈或 BOOT" : "按住 BOOT" }
     @Published var boardMessage = "正在连接开发板"
     @Published var recording = false
     @Published var waiting = false
@@ -542,6 +545,8 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         switch kind {
         case "connection":
             connected = e["connected"] as? Bool ?? false
+            touchReady = connected && (e["touch"] as? String) == "ready"
+            touchBlocked = connected && (e["touch"] as? String) == "blocked"
             boardMessage = note
             if !connected && (waiting || recording) {
                 reset()
@@ -559,7 +564,7 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             if !work.isEmpty || active != nil {
                 send(["op": "cancel"])
                 send(["op": "done", "id": id])
-                message("上一段还在处理，请稍后再按 BOOT")
+                message("上一段还在处理，请稍后再试")
                 return
             }
             stopReading()
@@ -569,8 +574,9 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
             recording = true
             pressed = e["button"] as? Bool ?? false
             waveform = Array(repeating: 0.0, count: 64)
-            let hint = pressed ? "松开 BOOT" : "再按一次"
-            message("正在听，" + hint + (destinationName.map { "输入到 " + $0 } ?? "完成"), sticky: true)
+            let hint = pressed ? "松开" : "再按一次"
+            let result = destinationName.map { "后输入到 " + $0 } ?? (delivery == .history ? "后保存" : "后复制")
+            message("正在听，" + hint + result, sticky: true)
         case "meter" where id == active && recording:
             elapsed = e["ms"] as? Int ?? elapsed
             waveform.removeFirst()
@@ -582,7 +588,13 @@ final class Desk: NSObject, ObservableObject, AVAudioPlayerDelegate {
         case "decoding" where id == active:
             recording = false
             work = selected == .ark ? "豆包正在转写" : "等待豆包定稿"
-            notify?(work, true)
+            message(work, sticky: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+                guard let self, self.active == id, !self.recording, self.editing == nil,
+                    !self.work.isEmpty
+                else { return }
+                self.message("还在等豆包返回，可以取消，无需重复按键", sticky: true)
+            }
         case "cancelled", "failed":
             guard active == id || (id == 0 && !recording) else { return }
             reset()

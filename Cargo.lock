@@ -922,16 +922,22 @@ dependencies = [
 
 [[package]]
 name = "shengjian"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
+ "http-body-util",
+ "hyper",
+ "hyper-tls",
+ "hyper-util",
  "reqwest",
  "serde",
  "serde_json",
  "serialport",
  "tokio",
+ "tokio-native-tls",
  "tokio-tungstenite",
+ "tower-service",
  "uuid",
 ]
 

@@ -193,6 +193,7 @@ struct Link {
     app: App,
     take: Option<Take>,
     ready: bool,
+    touch_state: u8,
     last_data: Instant,
     started: Option<(Instant, String)>,
     cancelling: bool,
@@ -203,6 +204,7 @@ impl Link {
             app,
             take: None,
             ready: false,
+            touch_state: 0,
             last_data: Instant::now(),
             started: None,
             cancelling: false,
@@ -231,12 +233,22 @@ impl Link {
             if self.take.is_some() {
                 self.discard("开发板已重置，本段已取消");
             }
-            if !self.ready {
-                if self.app.configured() {
+            // Ignore the live contact bits. Only relay changes in capability,
+            // calibration and lockout so idle beacons never steal UI focus.
+            let touch_state = frame.flags & 0x8c;
+            if !self.ready || self.touch_state != touch_state {
+                if !self.ready && self.app.configured() {
                     write(port, PING)?;
                 }
                 self.ready = true;
-                self.app.connection(true, "已连接");
+                self.touch_state = touch_state;
+                let touch = match touch_state {
+                    0x84 => "ready",
+                    0x88 | 0x8c => "blocked",
+                    0x80 => "starting",
+                    _ => "none",
+                };
+                self.app.emit(json!({"type":"connection", "connected":true, "message":"已连接","touch":touch}));
             }
             return Ok(());
         }
@@ -263,7 +275,7 @@ impl Link {
                     if self.take.is_none() {
                         write(port, CANCEL)?;
                         self.app.emit(
-                            json!({"type":"occupied","message":"上一段还在处理，请稍后再按 BOOT"}),
+                            json!({"type":"occupied","message":"上一段还在处理，请稍后再试"}),
                         );
                     }
                 }
@@ -453,6 +465,25 @@ mod tests {
             flags: 2,
             payload,
         }
+    }
+
+    #[test]
+    fn touch_status_tracks_calibration_without_repeating_on_each_contact() {
+        let b = fixture();
+        let mut l = Link::new(b.app.clone());
+        let (mut port, _peer) = serialport::TTYPort::pair().unwrap();
+        for flags in [0, 0x80, 0x84, 0x87, 0x84, 0x8b] {
+            let mut beacon = frame(1, 0, wire::HELLO.to_owned());
+            beacon.flags = flags;
+            l.handle(&mut port, Ok(beacon)).unwrap();
+        }
+        let events: Vec<_> = b.output.lock().unwrap().try_iter().collect();
+        let states: Vec<_> = events
+            .iter()
+            .map(|e| e["touch"].as_str().unwrap())
+            .collect();
+        assert_eq!(states, ["none", "starting", "ready", "blocked"]);
+        assert!(l.take.is_none());
     }
 
     #[test]
